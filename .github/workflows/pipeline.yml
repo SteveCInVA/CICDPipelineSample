@@ -45,6 +45,8 @@ jobs:
     needs: check
     if: needs.check.outputs.released != 'true'
     runs-on: ubuntu-latest
+    outputs: 
+         version: ${{ steps.version.outputs.version }}
     env: 
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }} 
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -135,6 +137,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+
   deploy:
     name: Deploy to Azure Container Apps
     needs: build
@@ -155,12 +158,13 @@ jobs:
       - name: Push image and update container app
         shell: bash
         env: 
+          APP_VERSION: ${{ needs.build.outputs.version }}
           ACR_NAME: ${{ vars.ACR_NAME }}
           ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           AZURE_CONTAINER_APP: ${{ vars.AZURE_CONTAINER_APP }}
         run: |
-          image="${ACR_LOGIN_SERVER:?}/hello-world:${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="${ACR_LOGIN_SERVER:?}/hello-world:${APP_VERSION}-${GITHUB_RUN_ATTEMPT}"
           docker load --input "$RUNNER_TEMP/hello-world.tar"
           az acr login --name "${ACR_NAME:?}"
           docker tag hello-world:ci "$image"
