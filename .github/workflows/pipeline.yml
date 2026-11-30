@@ -103,7 +103,7 @@ jobs:
       - name: Set version
         env:
             RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: npm version "$env:RELEASE_VERSION" --no-git-tag-version --allow-same-version
+        run: npm version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
 
       - name: Test application
         run: npm test
