@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version without v (for example 1.2.0).  Blank pumps the patch.'
+        description: 'Version without v (for example 1.2.0).  Blank bumps the patch.'
         required: false
         type: string
       draft:
@@ -24,18 +24,49 @@ permissions:
   id-token: write
 
 jobs:
-
-  test:
+  check:
     runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.tags.outputs.released }}
     steps:
-      - uses: actions/checkout@v6.0.2
-      - name: Run tests
-        run: npm test
+      - id: tags
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          tags=$(git ls-remote --tags "$REPO_URL" 'refs/tags/v*' | awk -v sha="$GITHUB_SHA" '$1 == sha { print $2 }')
+          if [ -n "$tags" ] && [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "Commit $GITHUB_SHA is already released as: $tags"
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
   
-  version:
+  build:
+    needs: check
+    if: needs.check.outputs.released != 'true'
     runs-on: ubuntu-latest
+    env: 
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }} 
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
     steps:
-      - uses: actions/checkout@v6.0.2
+      - name: Verify environment
+        shell: pwsh
+        run: |
+          foreach ($name in 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID') {
+              if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+                  throw "Environment variable $name is not set."
+              }
+          }
+
+      - uses: actions/checkout@v6.0.2  # v6.0.2
+
+      - uses: actions/setup-node@v6 # v6
+        with:
+          node-version: '24'
+          cache: npm
+
       - name: Resolve version
         id: version
         shell: pwsh
@@ -68,35 +99,39 @@ jobs:
 
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
-          Write-Host "Resolved version $version"
+          Write-Host "Building version $version"
 
-  # build:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v6.0.2
-  #     - name: Build container
-  #       run: docker build --platform linux/amd64 --tag hello-world:ci .
-  #     - name: Save tested image
-  #       run: docker save --output "$RUNNER_TEMP/hello-world.tar" hello-world:ci
-  #     - uses: actions/upload-artifact@v6
-  #       with:
-  #         name: hello-world-image
-  #         path: ${{ runner.temp }}/hello-world.tar
-  #         if-no-files-found: error
-  #         overwrite: true
-  #   needs: version
-  #   outputs:
-  #     version: ${{ steps.version.outputs.version }}
-  #     tag: ${{ steps.version.outputs.tag }}
-  
-  # release:
-  #   runs-on: ubuntu-latest
-  #   needs: version
-  #   steps:
-  #     - uses: actions/checkout@v6.0.2
-  #     - name: Create Release
-  #       uses: actions/create-release@v1
-  #       with:
-  #         tag_name: ${{ needs.version.outputs.tag }}
-  #         release_name: ${{ needs.version.outputs.version }}
-  #         draft: ${{ inputs.draft }}
+      - name: Set version
+        env:
+            RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: npm version "$env:RELEASE_VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Test application
+        run: npm test
+
+      - name: Build container
+        run: docker build --platform linux/amd64 --tag hello-world:ci .
+
+      - name: Check container image
+        shell: bash
+        run: |
+          container=$(docker run --detach --publish 127.0.0.1::80 hello-world:ci)
+          trap 'docker rm --force "$container" >/dev/null' EXIT
+          endpoint=$(docker port "$container" 80/tcp)
+          response=$(curl --fail --silent --show-error --retry 10 --retry-all-errors \
+            --retry-delay 1 --max-time 5 "http://$endpoint/")
+          grep -Fx '      <h1>Local Clock</h1>' <<< "$response"
+          curl --fail --silent --show-error --max-time 5 "http://$endpoint/clock.js" \
+            | grep -F 'export function formatTime(date)'
+
+      - name: Save tested image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: docker save --output "$RUNNER_TEMP/hello-world.tar" hello-world:ci
+
+      - uses: actions/upload-artifact@v6 # v6.0.0
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        with:
+          name: hello-world-image
+          path: ${{ runner.temp }}/hello-world.tar
+          if-no-files-found: error
+          overwrite: true
