@@ -1,0 +1,99 @@
+name: Production CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without v (for example 1.2.0).  Blank pumps the patch.'
+        required: false
+        type: string
+      draft:
+        description: 'Create the release as a draft.'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - name: Run tests
+        run: npm test
+  
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $version = "$env:REQUESTED_VERSION".Trim()
+
+          if (-not $version) {
+            $base = "$((Get-Content package.json -Raw | ConvertFrom-Json).version)".Trim()
+            if (-not ($base -match '^(\d+)\.(\d+)\.(\d+)$')) {
+              throw "package.json version '$base' must be major.minor.patch."
+            }
+
+            $major, $minor, $patch = [int]$Matches[1], [int]$Matches[2], [int]$Matches[3]
+            $released = @(git ls-remote --tags origin "refs/tags/v$major.$minor.*" |
+              ForEach-Object { if ($_ -match "refs/tags/v$major\.$minor\.(\d+)$") { [int]$Matches[1] } })
+            if ($LASTEXITCODE -ne 0) { throw "Could not list tags from origin." }
+
+            if ($released.Count -gt 0) {
+              $patch = [math]::Max($patch, ($released | Measure-Object -Maximum).Maximum + 1)
+            }
+
+            $version = "$major.$minor.$patch"
+          }
+
+          if (-not ($version -match '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')) {
+            throw "Version '$version' is not a valid semantic version."
+          }
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved version $version"
+
+  # build:
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v6.0.2
+  #     - name: Build container
+  #       run: docker build --platform linux/amd64 --tag hello-world:ci .
+  #     - name: Save tested image
+  #       run: docker save --output "$RUNNER_TEMP/hello-world.tar" hello-world:ci
+  #     - uses: actions/upload-artifact@v6
+  #       with:
+  #         name: hello-world-image
+  #         path: ${{ runner.temp }}/hello-world.tar
+  #         if-no-files-found: error
+  #         overwrite: true
+  #   needs: version
+  #   outputs:
+  #     version: ${{ steps.version.outputs.version }}
+  #     tag: ${{ steps.version.outputs.tag }}
+  
+  # release:
+  #   runs-on: ubuntu-latest
+  #   needs: version
+  #   steps:
+  #     - uses: actions/checkout@v6.0.2
+  #     - name: Create Release
+  #       uses: actions/create-release@v1
+  #       with:
+  #         tag_name: ${{ needs.version.outputs.tag }}
+  #         release_name: ${{ needs.version.outputs.version }}
+  #         draft: ${{ inputs.draft }}
