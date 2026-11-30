@@ -98,6 +98,10 @@ jobs:
             throw "Version '$version' is not a valid semantic version."
           }
 
+          if ('${{ inputs.draft }}' -eq 'true') {
+            $version = "${version}-draft"
+          }
+
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
           Write-Host "Building version $version"
