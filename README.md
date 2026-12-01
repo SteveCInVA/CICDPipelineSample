@@ -356,19 +356,18 @@ verification step; an invalid or expired secret fails Azure Login.
 
 ### 7. Run and verify the first CI/CD release
 
-The [Container CI/CD workflow](.github/workflows/ci-cd.yml) runs on pushes to
-`main`, pull requests targeting `main`, and manual `workflow_dispatch` runs.
+The [Production CI/CD Pipeline](.github/workflows/pipeline.yml) runs on pushes to
+`main` and manual `workflow_dispatch` runs.
 Once this workflow is on the default branch, GitHub shows a **Run workflow**
 button. Manual runs deploy only when you select `main`.
 
 1. Push a change to `main`, or merge an approved pull request into `main`,
    using your normal repository process. Alternatively, open **GitHub →
-   Actions → Container CI/CD → Run workflow**, select `main`, and click
+   Actions → Production CI/CD Pipeline → Run workflow**, select `main`, and click
    **Run workflow** to deploy the current committed code without a new change.
-   Pull request runs test the image but do **not** deploy it.
-2. Open **GitHub → Actions → Container CI/CD** and select the run for that
+2. Open **GitHub → Actions → Production CI/CD Pipeline** and select the run for that
    push or manual run on `main`.
-3. Wait for **Test, build, and smoke-test**, then **Deploy to Azure Container
+3. Wait for **build**, then **Deploy to Azure Container
    Apps**, to succeed. CI saves the smoke-tested image as an artifact; the
    deploy job loads that exact image, pushes it to ACR, and updates the app.
 4. Open the HTTPS URL printed in step 3 Phase C, or find it in **Azure portal →
@@ -383,6 +382,10 @@ open that run and choose **Re-run failed jobs** after completing setup.
 For a new deployment without an application change, use **Run workflow** with
 `main` selected. This builds and tests the committed code again; it does not
 reuse an earlier deployment image or include uncommitted local changes.
+Re-running an older run uses its original workflow revision, so it does not
+pick up workflow fixes made later. Start a new run on `main` instead. Update
+older feature branches with the current workflow before manually running them;
+the current workflow builds on those branches but deploys only from `main`.
 
 ### Troubleshooting setup
 
@@ -393,8 +396,9 @@ reuse an earlier deployment image or include uncommitted local changes.
 | Azure Login reports an invalid or expired client secret | Update repository secret `AZURE_CLIENT_SECRET` with a current secret **Value**, not Secret ID, from the app matching `AZURE_CLIENT_ID`. Keep the same identity and role assignments. |
 | Verify client secret reports `AZURE_CLIENT_SECRET` is not set | Add that exact name under GitHub **Repository secrets**, not Variables. |
 | Azure Login reports a missing client, tenant, or subscription ID | Confirm the exact variable names under GitHub **Repository variables**, not Secrets. |
+| Azure Login reports `AADSTS700213` for a feature branch | The run used an older OIDC-based workflow without a matching federated identity. Start a new run on `main` or update the feature branch with the current workflow; re-running the old job retains the old workflow. |
 | ACR push or Container App update is denied | Check the three workflow role assignments in step 5, wait for propagation, then re-run the failed jobs. Do not enable the ACR admin account as a workaround. |
-| Deploy job is skipped | Use a push to `main` or a manual run with `main` selected; pull request runs and manual runs on other branches intentionally build/test only. |
+| Deploy job is skipped | Use a push to `main` or a manual run with `main` selected; manual runs on other branches intentionally build/test only. |
 | Application stage rejects a missing image or registry mismatch | Complete step 3 Phase B and supply the exact tagged image from the registry created in Phase A. The helper does not build or push images. |
 | App deployment reports an image pull error | Confirm the image exists and the `<container-app-name>-pull` identity has AcrPull; allow role propagation and retry Phase C. |
 | Infrastructure stage has no application URL | Expected on a new deployment: complete the manual upload and Application stage. Do not start CI/CD until the app exists. |
