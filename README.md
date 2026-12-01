@@ -66,7 +66,7 @@ these three separate phases. These instructions target Azure Public Cloud.
 - You need permission to register Microsoft Entra applications. If your
   organization's policy blocks app registration, ask your Entra administrator
   to complete steps 4-5 and provide the client ID and service principal object ID.
-- You need GitHub repository access that allows managing Actions variables
+- You need GitHub repository access that allows managing Actions secrets and variables
   and running workflows. For a fork, enable Actions on its **Actions** tab.
 
 Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
@@ -248,7 +248,7 @@ Save both printed IDs. They are identifiers, not secrets:
 
 | ID | Where it is used |
 | --- | --- |
-| Application (client) ID (`$clientId`) | GitHub variable `AZURE_CLIENT_ID` and federated credential configuration |
+| Application (client) ID (`$clientId`) | GitHub variable `AZURE_CLIENT_ID`; use this same app registration for the client secret |
 | Service principal object ID (`$principalId`) | Azure role assignments; **not** the app registration's object ID |
 
 If you already created the registration, do not create a duplicate. Find it in
@@ -265,66 +265,30 @@ if ($LASTEXITCODE -ne 0) { throw "Could not find the existing service principal.
 If that registration has no service principal yet, create it using the
 `az ad sp create` command above.
 
-### 5. Allow this repository's main branch to sign in and deploy
+### 5. Create a client secret for the deployment identity
 
-First, configure
-[OpenID Connect (OIDC)](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect).
-This lets GitHub exchange a short-lived token for Azure access instead of
-storing a client secret.
+Use the **same app registration and service principal** from step 4. If you
+previously used a federated credential, keep the existing `AZURE_CLIENT_ID`,
+tenant, subscription, and role assignments; do not create another identity.
 
-For this repository, the subject includes immutable IDs for both the repository
-owner and the repository. Install the [GitHub CLI](https://cli.github.com/) if
-needed, then run `gh auth login` to sign in to GitHub. Use the `$repository`
-value from step 2 to retrieve the IDs (including for a fork):
+1. Open **Azure portal → Microsoft Entra ID → App registrations → All applications**.
+2. Select the app whose **Application (client) ID** matches `$clientId`.
+3. Open **Certificates & secrets → Client secrets → New client secret**.
+4. Enter a description such as `github-actions`, choose an expiration allowed
+   by your organization's policy, and click **Add**.
+5. Copy the secret's **Value**, not its **Secret ID**, directly into the GitHub
+   repository secret described in step 6. The value is only shown once.
+   Never commit it, put it in a repository variable, or paste it into logs or chat.
 
-```powershell
-$repositoryInfoJson = gh api "repos/$repository" --jq '{owner: .owner.login, ownerId: .owner.id, name: .name, repoId: .id}'
-if ($LASTEXITCODE -ne 0) { throw "Could not read the GitHub repository metadata. Check GitHub CLI authentication and repository access." }
+The workflow uses this secret through `azure/login`'s `creds` input and does not
+request an OIDC token. The deploy job still runs only on `main`, but unlike a
+federated credential, the client secret itself is not restricted to that branch.
+Restrict workflow changes and repository secret access accordingly. Rotate the
+secret before it expires: add a new secret on the same app, update the GitHub
+secret, verify a deployment, then delete the old client secret.
 
-$repositoryInfo = $repositoryInfoJson | ConvertFrom-Json
-$repositoryOwner = $repositoryInfo.owner
-$organizationId = $repositoryInfo.ownerId
-$repositoryName = $repositoryInfo.name
-$repoId = $repositoryInfo.repoId
-if ([string]::IsNullOrWhiteSpace($repositoryOwner) -or [string]::IsNullOrWhiteSpace($repositoryName) -or $organizationId -notmatch '^[1-9][0-9]*$' -or $repoId -notmatch '^[1-9][0-9]*$') {
-    throw "GitHub repository metadata is missing a valid owner, repository name, or numeric ID."
-}
-
-$subject = "repo:${repositoryOwner}@${organizationId}/${repositoryName}@${repoId}:ref:refs/heads/main"
-$subject
-```
-
-`$organizationId` is the repository owner's numeric ID (`owner.id`), whether
-the owner is an organization or a personal account. `$repoId` is the repository's
-numeric ID (`id`), not its name.
-
-The following creates a temporary JSON file containing the trust settings,
-adds the federated credential to the registration, and removes the file:
-
-```powershell
-$credentialFile = Join-Path $env:TEMP "hello-world-github-main-$clientId.json"
-@{
-    name = "github-main"
-    issuer = "https://token.actions.githubusercontent.com"
-    subject = $subject
-    audiences = @("api://AzureADTokenExchange")
-} | ConvertTo-Json | Set-Content -LiteralPath $credentialFile -Encoding ascii
-
-az ad app federated-credential create --id $clientId --parameters $credentialFile
-if ($LASTEXITCODE -ne 0) { throw "Could not create the federated credential. Check the error before continuing." }
-Remove-Item -LiteralPath $credentialFile
-az ad app federated-credential list --id $clientId --output json
-```
-
-**Check:** the list must contain `github-main` with the exact issuer, audience,
-and printed `$subject` above. For this repository the subject is
-`repo:SteveCInVA@37545884/CICDPipelineSample@1463326748:ref:refs/heads/main`.
-It must exactly match the subject GitHub emits in the OIDC token; repositories
-with a different OIDC subject configuration must use that configured format.
-For a fork it must use the fork's owner, name, and IDs, not the original
-repository's. If `github-main` already exists, inspect
-it rather than creating it again. This trust is for the `main` branch, not
-pull requests or a GitHub environment.
+After a successful client-secret deployment, you may remove the old federated
+credential if no other workflow uses it. It is not used by this workflow.
 
 Next, redeploy the template with the service principal object ID. It grants
 **AcrPush** and **Reader** on the registry and **Contributor** on the Container
@@ -351,7 +315,7 @@ show `Contributor`. Allow several minutes for new assignments to propagate
 before starting the workflow. If `az containerapp` is unavailable, run
 `az extension add --name containerapp --upgrade`, then retry the command.
 
-### 6. Add the GitHub repository variables
+### 6. Add the GitHub repository variables and client secret
 
 Print the values to copy:
 
@@ -381,7 +345,14 @@ In the **GitHub repository that will run the workflow**:
 
 **Check:** all seven names appear under **Repository variables**. The workflow
 reads `vars`, so adding these only as secrets or environment variables will
-not configure it. No Azure client secret is needed.
+not configure it.
+
+Then select the **Secrets** tab and click **New repository secret**. Set the
+name to `AZURE_CLIENT_SECRET` and paste the client secret **Value** from step 5.
+Click **Add secret**. Keep the existing seven variables unchanged when migrating
+from federated authentication. **Check:** `AZURE_CLIENT_SECRET` appears under
+**Repository secrets**, not Variables. An empty secret fails the deploy job's
+verification step; an invalid or expired secret fails Azure Login.
 
 ### 7. Run and verify the first CI/CD release
 
@@ -419,7 +390,8 @@ reuse an earlier deployment image or include uncommitted local changes.
 | --- | --- |
 | Resource deployment or role assignment reports `AuthorizationFailed` | Check the signed-in subscription in step 2 and your Azure IAM roles in step 1. Role assignment permission is separate from Contributor. |
 | `az ad app create` reports insufficient privileges | Ask your Entra administrator to create the registration and service principal or grant permission to register apps. |
-| Azure Login reports no matching federated identity credential | Compare the credential's repository, `main` branch subject, issuer, and audience with step 5. Confirm `AZURE_CLIENT_ID` is the application client ID, not either object ID. |
+| Azure Login reports an invalid or expired client secret | Update repository secret `AZURE_CLIENT_SECRET` with a current secret **Value**, not Secret ID, from the app matching `AZURE_CLIENT_ID`. Keep the same identity and role assignments. |
+| Verify client secret reports `AZURE_CLIENT_SECRET` is not set | Add that exact name under GitHub **Repository secrets**, not Variables. |
 | Azure Login reports a missing client, tenant, or subscription ID | Confirm the exact variable names under GitHub **Repository variables**, not Secrets. |
 | ACR push or Container App update is denied | Check the three workflow role assignments in step 5, wait for propagation, then re-run the failed jobs. Do not enable the ACR admin account as a workaround. |
 | Deploy job is skipped | Use a push to `main` or a manual run with `main` selected; pull request runs and manual runs on other branches intentionally build/test only. |
@@ -510,8 +482,8 @@ resource group. `-WhatIf` previews the deletion without making changes.
 The script uses the specified subscription without changing your Azure CLI
 default, waits for deletion to finish, and stops on CLI errors. An already
 absent group is reported without error. It does not remove the separately
-created Entra app registration, federated credential, or GitHub Actions
-variables. Disable deployment workflows before cleanup to avoid failed or
+created Entra app registration, client secrets, any old federated credential,
+or GitHub Actions secrets and variables. Disable deployment workflows before cleanup to avoid failed or
 concurrent deployments.
 
 ## Release a change
